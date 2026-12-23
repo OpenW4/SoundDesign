@@ -7,7 +7,8 @@
 //!   Reports 3 samples of latency, 16 in mode C (at once, but never announced with
 //!   `restartComponent`, like a plugin that announces it later from a timer). State: the component stores the gain (one LE f64), the
 //!   controller the Freq value (one LE f64). Its controller has an editor view (`IPlugView`,
-//!   320×240, no real drawing) supporting NSView/HWND/X11.
+//!   320×240, no real drawing) supporting NSView/HWND/X11, resizable between 200×150 and
+//!   1200×900 (`canResize`, `checkSizeConstraint` clamps into that range).
 //! - "Fixture Synth" (`Instrument|Synth`): a single-component instrument (the component is also
 //!   its edit controller). No audio input, one stereo output, one event input; every output
 //!   sample is the velocity of the held note (sample-accurate), 0 when none. Poly pressure, and
@@ -352,10 +353,14 @@ impl IPlugViewTrait for View {
         kResultOk
     }
     unsafe fn canResize(&self) -> tresult {
-        kResultFalse
+        kResultTrue
     }
-    unsafe fn checkSizeConstraint(&self, _r: *mut ViewRect) -> tresult {
-        kResultOk
+    /// Resizable between 200×150 and 1200×900 (a proposal outside is clamped into that range).
+    unsafe fn checkSizeConstraint(&self, r: *mut ViewRect) -> tresult {
+        let Some(r) = (unsafe { r.as_mut() }) else { return kInvalidArgument };
+        r.right = r.left + (r.right - r.left).clamp(200, 1200);
+        r.bottom = r.top + (r.bottom - r.top).clamp(150, 900);
+        kResultTrue
     }
 }
 
@@ -449,8 +454,17 @@ impl IEditControllerTrait for GainController {
         copy_c16(&text, s);
         kResultOk
     }
-    unsafe fn getParamValueByString(&self, _id: u32, _s: *mut TChar, _v: *mut f64) -> tresult {
-        kNotImplemented
+    unsafe fn getParamValueByString(&self, id: u32, s: *mut TChar, v: *mut f64) -> tresult {
+        if id != 13 || s.is_null() || v.is_null() {
+            return kNotImplemented;
+        }
+        let len = (0..128).position(|i| unsafe { *s.add(i) } == 0).unwrap_or(128);
+        let text = String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(s, len) }).replace('\u{2212}', "-");
+        // The number only. `units` carries "dB"; this parser does not strip it, so a host that
+        // appended the unit has to take that one suffix off before the text will parse.
+        let Ok(db) = text.trim().parse::<f64>() else { return kInvalidArgument };
+        unsafe { *v = ((db + 24.0) / 48.0).clamp(0.0, 1.0) };
+        kResultOk
     }
     unsafe fn normalizedParamToPlain(&self, id: u32, n: f64) -> f64 {
         match id {
